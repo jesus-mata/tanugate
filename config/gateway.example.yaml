@@ -317,6 +317,7 @@ routes:
       failure_threshold: 5             # Consecutive failures to open circuit
       success_threshold: 3             # Consecutive successes in half-open to close
       timeout: 30s                     # Time in open state before half-open
+      failure_status_codes: [502, 503, 504]  # Optional: statuses counted as failures (default: any 5xx)
 
   # --- API-key-protected with body transforms + leaky bucket ---
   - name: "order-service"

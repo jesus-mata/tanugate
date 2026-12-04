@@ -14,6 +14,7 @@ import (
 
 	"github.com/jesus-mata/tanugate/internal/config"
 	"github.com/jesus-mata/tanugate/internal/middleware/circuitbreaker"
+	"github.com/jesus-mata/tanugate/internal/proxy"
 )
 
 func retryCfg(maxRetries int, codes ...int) *config.RetryConfig {
@@ -491,5 +492,152 @@ func TestIntegration_CircuitTripsAndRecovers(t *testing.T) {
 
 	if rec.Code != 200 {
 		t.Fatalf("expected 200 after recovery, got %d", rec.Code)
+	}
+}
+
+func TestCBOnly_ClientErrorsDoNotTrip(t *testing.T) {
+	now := time.Now()
+	cb := circuitbreaker.New(cbCfg(2), "test",
+		circuitbreaker.WithClock(func() time.Time { return now }),
+	)
+
+	var count atomic.Int32
+	handler := WithCircuitBreaker(cb, countingHandler(&count, 404))
+
+	for range 5 {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest("GET", "/", nil))
+		if rec.Code != 404 {
+			t.Fatalf("expected 404, got %d", rec.Code)
+		}
+	}
+	if cb.State() != circuitbreaker.StateClosed {
+		t.Fatalf("expected circuit to stay closed on 404s, got %v", cb.State())
+	}
+}
+
+func TestCBOnly_FailureStatusCodes(t *testing.T) {
+	newCB := func() *circuitbreaker.CircuitBreaker {
+		cfg := cbCfg(2)
+		cfg.FailureStatusCodes = []int{503}
+		now := time.Now()
+		return circuitbreaker.New(cfg, "test",
+			circuitbreaker.WithClock(func() time.Time { return now }),
+		)
+	}
+
+	t.Run("unlisted 500 does not trip", func(t *testing.T) {
+		cb := newCB()
+		var count atomic.Int32
+		handler := WithCircuitBreaker(cb, countingHandler(&count, 500))
+		for range 5 {
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, httptest.NewRequest("GET", "/", nil))
+			if rec.Code != 500 {
+				t.Fatalf("expected upstream 500 to be passed through, got %d", rec.Code)
+			}
+		}
+		if cb.State() != circuitbreaker.StateClosed {
+			t.Fatalf("expected circuit to stay closed, got %v", cb.State())
+		}
+	})
+
+	t.Run("listed 503 trips", func(t *testing.T) {
+		cb := newCB()
+		var count atomic.Int32
+		handler := WithCircuitBreaker(cb, countingHandler(&count, 503))
+		for range 3 {
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, httptest.NewRequest("GET", "/", nil))
+		}
+		if cb.State() != circuitbreaker.StateOpen {
+			t.Fatalf("expected circuit to open, got %v", cb.State())
+		}
+		if count.Load() != 2 {
+			t.Fatalf("expected 2 upstream calls before CB tripped, got %d", count.Load())
+		}
+	})
+}
+
+// Connection errors must count as failures even when the proxy's 502 status is
+// not listed in failure_status_codes.
+func TestFailureStatusCodes_ConnectionErrorsAlwaysCount(t *testing.T) {
+	// Grab a free address, then close the listener so connections are refused.
+	dead := httptest.NewServer(http.NotFoundHandler())
+	deadURL := dead.URL
+	dead.Close()
+
+	route := &config.RouteConfig{
+		Name:     "test",
+		Upstream: config.UpstreamConfig{URL: deadURL, Timeout: 2 * time.Second},
+	}
+
+	newCB := func() *circuitbreaker.CircuitBreaker {
+		cfg := cbCfg(2)
+		cfg.FailureStatusCodes = []int{503}
+		now := time.Now()
+		return circuitbreaker.New(cfg, "test",
+			circuitbreaker.WithClock(func() time.Time { return now }),
+		)
+	}
+
+	t.Run("cb only", func(t *testing.T) {
+		cb := newCB()
+		handler := WithCircuitBreaker(cb, proxy.NewProxyHandler(route, nil))
+		for range 2 {
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, httptest.NewRequest("GET", "/", nil))
+			if rec.Code != http.StatusBadGateway {
+				t.Fatalf("expected 502 from proxy, got %d", rec.Code)
+			}
+		}
+		if cb.State() != circuitbreaker.StateOpen {
+			t.Fatalf("expected circuit to open on connection errors, got %v", cb.State())
+		}
+	})
+
+	t.Run("with retry", func(t *testing.T) {
+		cb := newCB()
+		handler := Retry(retryCfg(5), cb, proxy.NewProxyHandler(route, nil), noSleep())
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest("GET", "/", nil))
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("expected 503 (circuit open), got %d", rec.Code)
+		}
+		if cb.State() != circuitbreaker.StateOpen {
+			t.Fatalf("expected circuit to open on connection errors, got %v", cb.State())
+		}
+	})
+}
+
+// A 502 relayed from the upstream itself is not a connection error, so it
+// only counts when listed in failure_status_codes.
+func TestFailureStatusCodes_UpstreamRelayed502NotCounted(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer upstream.Close()
+
+	route := &config.RouteConfig{
+		Name:     "test",
+		Upstream: config.UpstreamConfig{URL: upstream.URL, Timeout: 2 * time.Second},
+	}
+	cfg := cbCfg(2)
+	cfg.FailureStatusCodes = []int{503}
+	now := time.Now()
+	cb := circuitbreaker.New(cfg, "test",
+		circuitbreaker.WithClock(func() time.Time { return now }),
+	)
+
+	handler := WithCircuitBreaker(cb, proxy.NewProxyHandler(route, nil))
+	for range 3 {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest("GET", "/", nil))
+		if rec.Code != http.StatusBadGateway {
+			t.Fatalf("expected upstream 502 to be passed through, got %d", rec.Code)
+		}
+	}
+	if cb.State() != circuitbreaker.StateClosed {
+		t.Fatalf("expected circuit to stay closed, got %v", cb.State())
 	}
 }

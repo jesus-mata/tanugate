@@ -128,6 +128,9 @@ routes:
       failure_threshold: 5
       success_threshold: 2
       timeout: 30s
+      failure_status_codes:
+        - 502
+        - 503
 `
 	cfgPath := writeConfig(t, yamlContent)
 
@@ -412,6 +415,9 @@ routes:
 	}
 	if route.CircuitBreaker.Timeout != 30*time.Second {
 		t.Errorf("Route.CircuitBreaker.Timeout = %v, want %v", route.CircuitBreaker.Timeout, 30*time.Second)
+	}
+	if len(route.CircuitBreaker.FailureStatusCodes) != 2 || route.CircuitBreaker.FailureStatusCodes[0] != 502 || route.CircuitBreaker.FailureStatusCodes[1] != 503 {
+		t.Errorf("Route.CircuitBreaker.FailureStatusCodes = %v, want [502 503]", route.CircuitBreaker.FailureStatusCodes)
 	}
 }
 

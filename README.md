@@ -292,6 +292,8 @@ Per-route circuit breaker with three states:
 
 State changes are reported via Prometheus metrics.
 
+By default any upstream `5xx` response counts as a failure, while `4xx` responses do not. Set `failure_status_codes` to count only specific status codes instead. Upstream connection errors (refused, DNS failure, timeout) always count as failures.
+
 ```yaml
 routes:
   - name: "backend"
@@ -299,6 +301,7 @@ routes:
       failure_threshold: 5
       success_threshold: 2
       timeout: 30s
+      failure_status_codes: [500, 502, 503, 504]  # optional; default: any 5xx
 ```
 
 ### Retry

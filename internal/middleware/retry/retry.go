@@ -14,6 +14,7 @@ import (
 
 	"github.com/jesus-mata/tanugate/internal/config"
 	"github.com/jesus-mata/tanugate/internal/middleware/circuitbreaker"
+	"github.com/jesus-mata/tanugate/internal/proxy"
 )
 
 const maxRetryBodySize = 10 << 20 // 10 MB
@@ -75,14 +76,7 @@ type cbOnlyHandler struct {
 }
 
 func (h *cbOnlyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	rec := httptest.NewRecorder()
-	err := h.cb.Execute(func() error {
-		h.proxy.ServeHTTP(rec, r)
-		if rec.Code >= 500 {
-			return fmt.Errorf("upstream returned %d", rec.Code)
-		}
-		return nil
-	})
+	rec, err := executeWithBreaker(h.cb, h.proxy, r)
 
 	if errors.Is(err, circuitbreaker.ErrCircuitOpen) {
 		writeJSON(w, http.StatusServiceUnavailable, "service_unavailable", "circuit breaker is open")
@@ -138,19 +132,12 @@ func (h *retryHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			clone.ContentLength = int64(len(bodyBytes))
 		}
 
-		rec := httptest.NewRecorder()
-
+		var rec *httptest.ResponseRecorder
 		var execErr error
 		if h.cb != nil {
-			execErr = h.cb.Execute(func() error {
-				rec = httptest.NewRecorder()
-				h.proxy.ServeHTTP(rec, clone)
-				if rec.Code >= 500 {
-					return fmt.Errorf("upstream returned %d", rec.Code)
-				}
-				return nil
-			})
+			rec, execErr = executeWithBreaker(h.cb, h.proxy, clone)
 		} else {
+			rec = httptest.NewRecorder()
 			h.proxy.ServeHTTP(rec, clone)
 		}
 
@@ -181,6 +168,23 @@ func (h *retryHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		msg += ": " + lastErr.Error()
 	}
 	writeJSON(w, http.StatusBadGateway, "bad_gateway", msg)
+}
+
+// executeWithBreaker serves r through proxy inside the circuit breaker and
+// returns the recorded response. Responses whose status the breaker classifies
+// as a failure are reported to it as errors, as are upstream connection errors
+// (which the proxy answers with 502) regardless of failure_status_codes.
+func executeWithBreaker(cb *circuitbreaker.CircuitBreaker, next http.Handler, r *http.Request) (*httptest.ResponseRecorder, error) {
+	rec := httptest.NewRecorder()
+	err := cb.Execute(func() error {
+		ctx, upstreamFailed := proxy.WithUpstreamErrorTracking(r.Context())
+		next.ServeHTTP(rec, r.WithContext(ctx))
+		if upstreamFailed() || cb.IsFailureStatus(rec.Code) {
+			return fmt.Errorf("upstream returned %d", rec.Code)
+		}
+		return nil
+	})
+	return rec, err
 }
 
 func (h *retryHandler) backoff(attempt int) time.Duration {

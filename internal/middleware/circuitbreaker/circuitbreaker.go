@@ -74,6 +74,10 @@ type CircuitBreaker struct {
 	successThreshold int
 	timeout          time.Duration
 
+	// failureStatusCodes holds the upstream status codes that count as
+	// failures. When empty, any 5xx status counts. Immutable after New.
+	failureStatusCodes map[int]bool
+
 	openedAt time.Time
 
 	routeName     string
@@ -91,6 +95,12 @@ func New(cfg *config.CircuitBreakerConfig, routeName string, opts ...Option) *Ci
 		routeName:        routeName,
 		now:              time.Now,
 	}
+	if len(cfg.FailureStatusCodes) > 0 {
+		cb.failureStatusCodes = make(map[int]bool, len(cfg.FailureStatusCodes))
+		for _, code := range cfg.FailureStatusCodes {
+			cb.failureStatusCodes[code] = true
+		}
+	}
 	for _, opt := range opts {
 		opt(cb)
 	}
@@ -102,6 +112,16 @@ func (cb *CircuitBreaker) State() State {
 	cb.mu.Lock()
 	defer cb.mu.Unlock()
 	return cb.state
+}
+
+// IsFailureStatus reports whether an upstream response with the given HTTP
+// status code should be recorded as a failure. If failure_status_codes is
+// configured, only those codes count; otherwise any 5xx status counts.
+func (cb *CircuitBreaker) IsFailureStatus(code int) bool {
+	if len(cb.failureStatusCodes) > 0 {
+		return cb.failureStatusCodes[code]
+	}
+	return code >= 500
 }
 
 // Execute runs fn through the circuit breaker. It returns ErrCircuitOpen when

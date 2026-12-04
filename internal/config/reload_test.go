@@ -305,6 +305,29 @@ func TestDiffSummary_RouteModified(t *testing.T) {
 	}
 }
 
+func TestDiffSummary_CircuitBreakerFailureStatusCodesChanged(t *testing.T) {
+	route := func(codes []int) RouteConfig {
+		return RouteConfig{
+			Name:     "api",
+			Match:    MatchConfig{PathRegex: "^/api"},
+			Upstream: UpstreamConfig{URL: "http://svc:8080"},
+			CircuitBreaker: &CircuitBreakerConfig{
+				FailureThreshold:   5,
+				SuccessThreshold:   2,
+				Timeout:            30 * time.Second,
+				FailureStatusCodes: codes,
+			},
+		}
+	}
+	old := &GatewayConfig{Routes: []RouteConfig{route([]int{502, 503})}}
+	new := &GatewayConfig{Routes: []RouteConfig{route([]int{503})}}
+
+	changes := DiffSummary(old, new)
+	if len(changes) != 1 || !strings.Contains(changes[0], "modified") {
+		t.Fatalf("expected route modified, got %v", changes)
+	}
+}
+
 func TestDiffSummary_CORSMiddlewareDefinitionChanged(t *testing.T) {
 	buildNode := func(yamlStr string) yaml.Node {
 		var node yaml.Node

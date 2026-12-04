@@ -8,11 +8,30 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/jesus-mata/tanugate/internal/config"
 	"github.com/jesus-mata/tanugate/internal/router"
 )
+
+type upstreamErrorKey struct{}
+
+// WithUpstreamErrorTracking returns a context derived from ctx and a function
+// that reports whether a proxy handler serving a request with that context
+// failed to obtain a response from the upstream (connection refused, DNS
+// failure, timeout, invalid upstream URL). This lets callers tell such errors
+// apart from a 502 relayed from the upstream itself.
+func WithUpstreamErrorTracking(ctx context.Context) (context.Context, func() bool) {
+	failed := &atomic.Bool{}
+	return context.WithValue(ctx, upstreamErrorKey{}, failed), failed.Load
+}
+
+func markUpstreamError(ctx context.Context) {
+	if failed, ok := ctx.Value(upstreamErrorKey{}).(*atomic.Bool); ok {
+		failed.Store(true)
+	}
+}
 
 // NewProxyHandler creates an http.Handler that reverse-proxies requests to the
 // upstream service described by routeCfg. It supports path rewriting via named
@@ -32,7 +51,8 @@ func NewProxyHandler(routeCfg *config.RouteConfig, transport http.RoundTripper) 
 		)
 		// Return a handler that always responds with 502 so the gateway can
 		// still start even when one route has a misconfigured upstream.
-		return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			markUpstreamError(r.Context())
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusBadGateway)
 			_ = json.NewEncoder(w).Encode(map[string]string{
@@ -86,6 +106,7 @@ func NewProxyHandler(routeCfg *config.RouteConfig, transport http.RoundTripper) 
 				"path", r.URL.Path,
 				"error", err,
 			)
+			markUpstreamError(r.Context())
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusBadGateway)
 			_ = json.NewEncoder(w).Encode(map[string]string{

@@ -349,3 +349,33 @@ func TestHalfOpen_OnlyOneProbeAllowed(t *testing.T) {
 		t.Fatalf("expected %d rejections, got %d", concurrentRequests, got)
 	}
 }
+
+func TestIsFailureStatus(t *testing.T) {
+	tests := []struct {
+		name  string
+		codes []int
+		code  int
+		want  bool
+	}{
+		{"default 500", nil, 500, true},
+		{"default 503", nil, 503, true},
+		{"default 404", nil, 404, false},
+		{"default 429", nil, 429, false},
+		{"default 200", nil, 200, false},
+		{"configured listed", []int{502, 503}, 503, true},
+		{"configured unlisted 5xx", []int{502, 503}, 500, false},
+		{"configured 4xx", []int{429, 503}, 429, true},
+		{"configured unlisted 4xx", []int{429, 503}, 404, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := defaultCfg()
+			cfg.FailureStatusCodes = tt.codes
+			now := time.Now()
+			cb := newTestCB(cfg, &now)
+			if got := cb.IsFailureStatus(tt.code); got != tt.want {
+				t.Errorf("IsFailureStatus(%d) with codes %v = %v, want %v", tt.code, tt.codes, got, tt.want)
+			}
+		})
+	}
+}

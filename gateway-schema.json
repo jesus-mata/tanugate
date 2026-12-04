@@ -81,6 +81,13 @@
             "500ms",
             "2h30m"
           ]
+        },
+        "failure_status_codes": {
+          "items": {
+            "type": "integer"
+          },
+          "type": "array",
+          "description": "Upstream status codes that count as failures (default: any 5xx). Connection errors always count"
         }
       },
       "additionalProperties": false,

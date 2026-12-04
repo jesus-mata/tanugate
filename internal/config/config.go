@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -181,9 +182,10 @@ type RetryConfig struct {
 
 // CircuitBreakerConfig holds circuit-breaker settings for a route.
 type CircuitBreakerConfig struct {
-	FailureThreshold int           `yaml:"failure_threshold" jsonschema:"minimum=1,description=Failures before opening the circuit"`
-	SuccessThreshold int           `yaml:"success_threshold" jsonschema:"minimum=1,description=Successes in half-open state before closing"`
-	Timeout          time.Duration `yaml:"timeout" jsonschema:"description=Time to wait before transitioning to half-open (e.g. 30s)"`
+	FailureThreshold   int           `yaml:"failure_threshold" jsonschema:"minimum=1,description=Failures before opening the circuit"`
+	SuccessThreshold   int           `yaml:"success_threshold" jsonschema:"minimum=1,description=Successes in half-open state before closing"`
+	Timeout            time.Duration `yaml:"timeout" jsonschema:"description=Time to wait before transitioning to half-open (e.g. 30s)"`
+	FailureStatusCodes []int         `yaml:"failure_status_codes" jsonschema:"description=Upstream status codes that count as failures (default: any 5xx). Connection errors always count"`
 }
 
 // TransformConfig holds request/response transformation rules for a route.
@@ -895,7 +897,8 @@ func cbEqual(a, b *CircuitBreakerConfig) bool {
 	if a == nil || b == nil {
 		return false
 	}
-	return a.FailureThreshold == b.FailureThreshold && a.SuccessThreshold == b.SuccessThreshold && a.Timeout == b.Timeout
+	return a.FailureThreshold == b.FailureThreshold && a.SuccessThreshold == b.SuccessThreshold && a.Timeout == b.Timeout &&
+		slices.Equal(a.FailureStatusCodes, b.FailureStatusCodes)
 }
 
 // diffMiddlewareDefinitions returns human-readable change descriptions for
